@@ -85,7 +85,7 @@ curl https://api.versa.org/files/file_01kxb5d7qve00a78ns2gqj6xqs \
 
 | Status | Meaning                                                                                                |
 | ------ | ------------------------------------------------------------------------------------------------------ |
-| `404`  | No file of your organization has that id, or the file was collected from your corporate card provider. |
+| `404`  | No file of your organization has that id.                                                              |
 | `503`  | Versa could not read the file or reach file storage; retry shortly.                                    |
 
 ### Get a file's extracted data
@@ -164,7 +164,7 @@ The example is abridged: it shows one line item and leaves out the optional fiel
 | Status | Meaning                                                                                                                                         |
 | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `400`  | `schema_version` is missing (`"schema_version is required"`) or not supported (`"Unsupported schema_version; supported: 2.3.0"`).               |
-| `404`  | No file of your organization has that id, or the file was collected from your corporate card provider, or Versa has not extracted data from it. |
+| `404`  | No file of your organization has that id, or Versa has not extracted data from it.                                                              |
 | `503`  | Versa could not read the data; retry shortly.                                                                                                   |
 
 The extracted data is Versa's reading of the document and may be incomplete for an unusual layout. The file itself remains the record; the [Flags API](/flags_api) is the way to tell Versa a receipt is wrong.
