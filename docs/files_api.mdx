@@ -124,12 +124,12 @@ curl 'https://api.versa.org/files/file_01kxb5d7qve00a78ns2gqj6xqs/extracted_data
       "subtotal": 34000,
       "paid": 39488,
       "invoice_number": "H2513284",
-      "invoiced_at": 1789776000
+      "invoiced_at": 1790010000
     },
     "itemization": {
       "lodging": {
-        "check_in": 1789776000,
-        "check_out": 1789948800,
+        "check_in": 1789848000,
+        "check_out": 1790006400,
         "location": {
           "name": "Courtland Grand Hotel"
         },
@@ -151,6 +151,8 @@ curl 'https://api.versa.org/files/file_01kxb5d7qve00a78ns2gqj6xqs/extracted_data
 ```
 
 The example is abridged: it shows one line item and leaves out the optional fields a receipt may carry.
+
+Timestamps in `data` are the times printed on the folio, read in the property's time zone. A date printed without a time is stamped at noon local time. In the example, `check_in` is 3:00 PM and `check_out` 11:00 AM Central time, and `invoiced_at` is noon on the check-out date. Don't read a calendar date from a timestamp in UTC: an evening check-in at a property in the United States falls on the next day in UTC.
 
 #### Response fields
 
