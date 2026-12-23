@@ -170,6 +170,208 @@ The following are our currently supported receipt retrieval failure codes. This 
 | `skip_permanently`        | Versa stopped retrieval for this transaction; it was not worth pursuing (for example, a zero-amount charge). |
 | `third_party_billing`     | The stay was billed to a third party.                                                                        |
 
+## Verifying Webhooks
+
+Every outgoing webhook request is signed with an HMAC signature so you can verify that the request came from Versa (or an authorized sender) and was not modified in transit. This applies to all webhook events: custodial receiver events (`receipt.decrypted`, `itinerary.decrypted`), sender `receipt_retrieval.*` events, and protocol-level `receipt` and `itinerary` deliveries.
+
+Each webhook has its own signing secret, formatted as `versa_whsec_{mode}_{32-hex}` (for example, `versa_whsec_prod_...`). You can retrieve a webhook's `secret` from the `secret` field returned by `POST /webhook`, `GET /webhook`, and `PUT /webhook/:id/rotate`, or view it in the Versa [developer portal](https://app.versa.org). Use the secret string verbatim as UTF-8 bytes—do not strip the `versa_whsec_` prefix or Base64/hex-decode it.
+
+### Request Format and Signature Algorithm
+
+Each webhook event is sent as an HTTP `POST` request with compact UTF-8 JSON and the following headers:
+
+| Header                | Value                                                              |
+| --------------------- | ------------------------------------------------------------------ |
+| `Content-Type`        | `application/json`                                                 |
+| `X-Request-Signature` | Standard Base64-encoded HMAC-SHA1 signature of the raw body bytes. |
+
+To verify a request:
+
+1. Read the **exact raw request body bytes** before parsing or re-serializing the JSON. Re-serializing the parsed payload can change whitespace or key order and cause verification to fail.
+2. Read the `X-Request-Signature` header case-insensitively (HTTP header names are case-insensitive, and many frameworks normalize them to lowercase).
+3. Compute the **HMAC-SHA1** digest over the raw request body bytes using the raw UTF-8 bytes of your webhook `secret` as the key.
+4. Encode the 20-byte digest using **standard Base64** (RFC 4648, with `=` padding). The header contains the Base64 signature directly with no prefix (such as `sha1=`) and no separate timestamp header.
+5. Compare the expected signature against the `X-Request-Signature` header using a **constant-time comparison** function to avoid timing attacks.
+
+Your endpoint should respond with a `2xx` status code once the request is accepted and return `401` when signature verification fails. For Versa-delivered custodial (`receipt.decrypted`, `itinerary.decrypted`) and `receipt_retrieval.*` webhooks, Versa enforces a 30-second timeout and automatically retries on non-`2xx` responses or timeouts. For protocol-level `receipt` and `itinerary` events—which are posted directly by external sending clients—timeouts and retry behavior depend on each sender.
+
+### Verification Examples
+
+<TabGroup>
+  <Tab title="Node.js">
+    <CodeWrap title="verify_webhook.ts">
+
+```ts
+import crypto from "node:crypto";
+import express, { Request, Response } from "express";
+
+function verifyWebhookSignature(
+  rawBody: Buffer,
+  secret: string,
+  signatureHeader: string | string[] | undefined,
+): boolean {
+  if (!secret || typeof signatureHeader !== "string") {
+    return false;
+  }
+
+  const expected = crypto
+    .createHmac("sha1", Buffer.from(secret, "utf8"))
+    .update(rawBody)
+    .digest("base64");
+
+  const expectedBuf = Buffer.from(expected, "utf8");
+  const receivedBuf = Buffer.from(signatureHeader, "utf8");
+
+  if (expectedBuf.length !== receivedBuf.length) {
+    return false;
+  }
+
+  return crypto.timingSafeEqual(expectedBuf, receivedBuf);
+}
+
+const app = express();
+const webhookSecret = process.env.VERSA_WEBHOOK_SECRET ?? "";
+
+// Read the raw body bytes before JSON parsing
+app.post(
+  "/webhooks/versa",
+  express.raw({ type: "application/json" }),
+  (req: Request, res: Response) => {
+    // Node.js lowercases incoming HTTP header names
+    const signature = req.headers["x-request-signature"];
+
+    if (
+      !Buffer.isBuffer(req.body) ||
+      !verifyWebhookSignature(req.body, webhookSecret, signature)
+    ) {
+      res.status(401).send("Invalid signature");
+      return;
+    }
+
+    const event = JSON.parse(req.body.toString("utf8"));
+    // Process event...
+    res.sendStatus(200);
+  },
+);
+```
+
+    </CodeWrap>
+  </Tab>
+  <Tab title="Python">
+    <CodeWrap title="verify_webhook.py">
+
+```python
+import base64
+import hashlib
+import hmac
+import json
+import os
+from flask import Flask, request
+
+app = Flask(__name__)
+
+
+def verify_webhook_signature(
+    raw_body: bytes, secret: str, signature_header: str | None
+) -> bool:
+    if not secret or not signature_header:
+        return False
+
+    digest = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha1).digest()
+    expected = base64.b64encode(digest)
+    return hmac.compare_digest(expected, signature_header.encode("utf-8"))
+
+
+@app.post("/webhooks/versa")
+def handle_webhook():
+    # Read exact raw body bytes before JSON parsing
+    raw_body = request.get_data()
+    # Flask header lookup is case-insensitive
+    signature = request.headers.get("X-Request-Signature")
+    secret = os.environ.get("VERSA_WEBHOOK_SECRET", "")
+
+    if not verify_webhook_signature(raw_body, secret, signature):
+        return "Invalid signature", 401
+
+    event = json.loads(raw_body)
+    # Process event...
+    return "", 200
+```
+
+    </CodeWrap>
+  </Tab>
+  <Tab title="Rust">
+    <CodeWrap title="verify_webhook.rs">
+
+```rust
+use axum::body::Bytes;
+use axum::http::{HeaderMap, StatusCode};
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
+use hmac::{Hmac, Mac};
+use sha1::Sha1;
+
+type HmacSha1 = Hmac<Sha1>;
+
+fn verify_webhook_signature(
+    raw_body: &[u8],
+    secret: &str,
+    signature_header: Option<&str>,
+) -> bool {
+    if secret.is_empty() {
+        return false;
+    }
+
+    let Some(signature) = signature_header else {
+        return false;
+    };
+
+    let Ok(provided_mac) = BASE64_STANDARD.decode(signature) else {
+        return false;
+    };
+
+    let Ok(mut mac) = HmacSha1::new_from_slice(secret.as_bytes()) else {
+        return false;
+    };
+
+    mac.update(raw_body);
+    mac.verify_slice(&provided_mac).is_ok()
+}
+
+async fn handle_webhook(headers: HeaderMap, raw_body: Bytes) -> StatusCode {
+    // HeaderMap lookups are case-insensitive
+    let signature = headers
+        .get("x-request-signature")
+        .and_then(|value| value.to_str().ok());
+    let secret = std::env::var("VERSA_WEBHOOK_SECRET").unwrap_or_default();
+
+    if !verify_webhook_signature(&raw_body, &secret, signature) {
+        return StatusCode::UNAUTHORIZED;
+    }
+
+    // Parse raw_body as JSON and process event...
+    StatusCode::OK
+}
+```
+
+    </CodeWrap>
+  </Tab>
+</TabGroup>
+
+### Rotating Webhook Secrets
+
+Calling `PUT /webhook/:id/rotate` (or rotating the secret in the portal) replaces the webhook's `secret` immediately—there is no dual-secret grace period in the registry. For Versa-delivered custodial (`receipt.decrypted`, `itinerary.decrypted`) and `receipt_retrieval.*` webhooks, Versa refreshes the webhook record before each delivery attempt, so automatic retries of earlier deliveries use the new secret.
+
+To rotate a secret with minimal disruption while in-flight requests may still carry signatures from the previous secret:
+
+1. Call `PUT /webhook/:id/rotate` and store the newly returned `secret`.
+2. Immediately update your verification handler to accept **both** the new secret and the previous secret (checking the incoming signature against each secret). For Versa-delivered custodial and `receipt_retrieval.*` webhooks, any deliveries that arrived and received `401` before your deployment finished are automatically retried with the new secret.
+3. Once in-flight requests signed with the previous secret have completed, remove the previous secret from your configuration.
+
+> [!NOTE]
+> For protocol-level `receipt` and `itinerary` webhooks, external sending clients fetch your webhook secret from the registry when registering a transaction and post directly to your endpoint. Versa does not refresh the webhook record or guarantee automatic retries for those deliveries—retry behavior after a `401` during the rotation-to-deployment window depends on each sender. Minimize the window between rotating the secret and deploying dual-secret verification, or rotate during a low-traffic window.
+
+For receiver-specific verification context and self-hosted client examples, see [Verifying Inbound Receipts](/receiving#verifying-inbound-receipts) and [Receiving Client Implementation](/receiver_implementation#1-receive-the-encrypted-receipt).
+
 ## API Reference
 
 You can create, list, update, and delete your webhooks, and you can rotate your webhook secrets at any time
