@@ -170,6 +170,10 @@ The following are our currently supported receipt retrieval failure codes. This 
 | `skip_permanently`        | Versa stopped retrieval for this transaction; it was not worth pursuing (for example, a zero-amount charge). |
 | `third_party_billing`     | The stay was billed to a third party.                                                                        |
 
+## Webhook Verification
+
+Versa supports HMAC verification on all outgoing webhook requests so you can confirm requests are authentic and unmodified. Each request includes an `X-Request-Signature` header containing a Base64-encoded HMAC-SHA1 digest of the raw request body bytes, signed with your webhook's `secret` (used verbatim as UTF-8 bytes). You can find your webhook `secret` in the Versa [developer portal](https://app.versa.org) or in the `secret` field returned by `POST /webhook`, `GET /webhook`, and `PUT /webhook/:id/rotate`. Compare the computed signature against `X-Request-Signature` using a constant-time comparison; see [Receiving Client Implementation](/receiver_implementation#1-receive-the-encrypted-receipt) for example code.
+
 ## API Reference
 
 You can create, list, update, and delete your webhooks, and you can rotate your webhook secrets at any time
